@@ -1,0 +1,93 @@
+#include <SPI.h>
+#include <mcp_can.h>
+
+const int SPI_CS_PIN = 9; // Zmień na 9, jeśli Twój CAN Shield ma CS na D9
+MCP_CAN CAN(SPI_CS_PIN);
+bool canReady = false;
+
+void setCanSpeed(int kbps) {
+  byte speedConst = CAN_100KBPS;
+  if (kbps == 125) speedConst = CAN_125KBPS;
+  else if (kbps == 250) speedConst = CAN_250KBPS;
+  else if (kbps == 500) speedConst = CAN_500KBPS;
+  else if (kbps == 1000) speedConst = CAN_1000KBPS;
+
+  // Zmień MCP_16MHZ na MCP_8MHZ, jeśli masz klon modułu z kwarcem 8MHz
+  if (CAN.begin(MCP_ANY, speedConst, MCP_16MHZ) == CAN_OK) {
+    CAN.setMode(MCP_NORMAL);
+    CAN.enOneShotTX(); // Zapobiega zapychaniu bufora i zawieszaniu diod przy braku ACK
+    canReady = true;
+    Serial.print("SPEED_OK:");
+    Serial.println(kbps);
+
+  } else {
+    canReady = false;
+    Serial.println("ERR_INIT");
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  setCanSpeed(100);
+}
+
+void loop() {
+  if (Serial.available()) {
+    String cmd = Serial.readStringUntil('\n');
+    cmd.trim();
+    if (cmd.startsWith("SPEED:")) {
+      setCanSpeed(cmd.substring(6).toInt());
+    } else if (canReady) {
+      sendCanFromSerial(cmd);
+    }
+  }
+
+  if (canReady && !digitalRead(2)) { // Pin INT na CAN Shieldzie (D2)
+    long unsigned int rxId;
+    unsigned char len = 0;
+    unsigned char rxBuf[8];
+    CAN.readMsgBuf(&rxId, &len, rxBuf);
+
+    Serial.print(rxId, HEX);
+    Serial.print("#");
+    for (int i = 0; i < len; i++) {
+      if (rxBuf[i] < 0x10) Serial.print("0");
+      Serial.print(rxBuf[i], HEX);
+    }
+    Serial.println();
+  }
+}
+
+void sendCanFromSerial(String cmd) {
+  int sepIndex = cmd.indexOf('#');
+  if (sepIndex == -1) return;
+
+  String idStr = cmd.substring(0, sepIndex);
+  unsigned long id = strtoul(idStr.c_str(), NULL, 16);
+  String dataStr = cmd.substring(sepIndex + 1);
+  byte len = dataStr.length() / 2;
+  byte data[8];
+
+  for (int i = 0; i < len && i < 8; i++) {
+    data[i] = (byte)strtoul(dataStr.substring(i * 2, i * 2 + 2).c_str(), NULL, 16);
+  }
+
+  CAN.sendMsgBuf(id, 0, len, data);
+  delay(2); // Krótka chwila (2ms) na fizyczne wysłanie ramki i odebranie bitu ACK
+
+  byte sndStat = CAN.sendMsgBuf(id, 0, len, data);
+  delay(1);
+  byte txErr = CAN.errorCountTX();
+
+  if (sndStat == CAN_OK && txErr < 96) {
+    Serial.print("TX_OK:");
+    Serial.println(idStr);
+  } else {
+    CAN.abortTX();
+    Serial.print("TX_ERR:");
+    Serial.print(idStr);
+    Serial.print(":");
+    Serial.println(txErr);
+  }
+
+}
